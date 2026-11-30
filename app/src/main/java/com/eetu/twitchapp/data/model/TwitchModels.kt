@@ -10,7 +10,8 @@ data class LiveStreamItem(
     val title: String,
     val gameName: String,
     val boxArtUrl: String = "",
-    val previewImageUrl: String = ""
+    val previewImageUrl: String = "",
+    val createdAt: String = ""
 )
 
 data class PlaybackTokenResult(

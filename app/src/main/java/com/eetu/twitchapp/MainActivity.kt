@@ -272,9 +272,13 @@ class MainActivity : ComponentActivity() {
                                     HomeScreen(
                                         activePlayingChannel = activeCh,
                                         activePlayingDisplayName = streamInfo?.displayName ?: activeCh,
-                                        onChannelSelected = { channel ->
+                                        onChannelSelected = { channel, streamItem ->
+                                            // Prevent accidental stream switching from touches behind full-screen player
+                                            if (playerViewModel.currentChannel.value.isNotEmpty() && !playerViewModel.isMiniPlayer.value) {
+                                                return@HomeScreen
+                                            }
                                             WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
-                                            playerViewModel.playChannel(channel)
+                                            playerViewModel.playChannel(channel, initialStreamInfo = streamItem)
                                         },
                                         onStartMultiStream = { channels ->
                                             if (!backStack.any { it is Destination.MultiStream }) {

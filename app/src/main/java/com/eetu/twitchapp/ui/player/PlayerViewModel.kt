@@ -139,6 +139,8 @@ class PlayerViewModel(
     }
 
     private var adCountdownJob: Job? = null
+    private var pendingAdStartJob: Job? = null
+    private var pendingAdId: String = ""
     private var currentAdId: String = ""
     private var previousVolume: Float = 1.0f
     private var preAdQuality: String? = null
@@ -187,6 +189,9 @@ class PlayerViewModel(
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         _playbackState.value = state
+                        if (state == Player.STATE_READY) {
+                            _isLoading.value = false
+                        }
                         if (state == Player.STATE_BUFFERING && playWhenReady) {
                             scheduleStallRecovery()
                         } else {
@@ -194,9 +199,14 @@ class PlayerViewModel(
                         }
                     }
 
+                    override fun onRenderedFirstFrame() {
+                        _isLoading.value = false
+                    }
+
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _isPlaying.value = isPlaying
                         if (isPlaying) {
+                            _isLoading.value = false
                             cancelStallRecovery()
                         }
                     }
@@ -211,6 +221,7 @@ class PlayerViewModel(
 
                     override fun onPlayerError(error: PlaybackException) {
                         Log.e(TAG, "ExoPlayer playback error: ${error.errorCodeName}", error)
+                        _isLoading.value = false
                         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                             seekToDefaultPosition()
                             prepare()
@@ -492,16 +503,47 @@ class PlayerViewModel(
         return kotlin.math.max(1, kotlin.math.ceil(ms / 1000.0).toInt())
     }
 
-    private fun handleAdDetection(hasAd: Boolean, adId: String, durationSeconds: Int) {
+    private fun activateAdBreak(adId: String, durationSeconds: Int) {
+        if (_adBreakActive.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastAdEndedTimestamp < 4_000L) return
+        if (adId.isNotEmpty() && completedAdIds.contains(adId)) return
+
+        val bufferSec = getBufferSeconds()
+        _adBreakActive.value = true
+        adBreakStartTime = now
+        currentAdId = adId
+        val dur = if (durationSeconds in 1..150) durationSeconds else (30 + bufferSec)
+        _adBreakDuration.value = dur
+        _adBreakRemaining.value = dur
+
+        // Only apply 360p track swap if user explicitly opted in
+        if (_isAuto360pAds.value && preAdQuality == null) {
+            preAdQuality = _selectedQuality.value
+            applyAd360pTrackSelection()
+        }
+
+        if (_isAutoMuteAds.value) {
+            previousVolume = exoPlayer.volume
+            exoPlayer.volume = 0f
+        }
+
+        startCountdown(dur)
+    }
+
+    private fun handleAdDetection(result: AdDetectionResult) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            Log.i(TAG, "handleAdDetection: hasAd=$hasAd, adId=$adId, dur=$durationSeconds, active=${_adBreakActive.value}")
-            if (hasAd) {
+            Log.i(
+                TAG,
+                "handleAdDetection: hasAd=${result.isAdActive}, adId=${result.adId}, dur=${result.durationSeconds}, startDelayMs=${result.startDelayMs}, drained=${result.isBufferDrained}, active=${_adBreakActive.value}"
+            )
+            if (result.isAdActive) {
                 consecutiveCleanPlaylists = 0
                 cleanStreamStartTime = 0L
 
                 // If this ad has already finished playing recently, ignore it!
-                if (adId.isNotEmpty() && completedAdIds.contains(adId)) {
+                if (result.adId.isNotEmpty() && completedAdIds.contains(result.adId)) {
                     return@launch
                 }
 
@@ -517,14 +559,21 @@ class PlayerViewModel(
                     }
 
                     // If a distinct new ad ID arrives during an ongoing ad pod:
-                    if (adId.isNotEmpty() && currentAdId.isNotEmpty() && adId != currentAdId) {
-                        Log.d(TAG, "New ad in pod detected: $currentAdId -> $adId")
+                    if (result.adId.isNotEmpty() && currentAdId.isNotEmpty() && result.adId != currentAdId) {
+                        Log.d(TAG, "New ad in pod detected: $currentAdId -> ${result.adId}")
                         completedAdIds.add(currentAdId)
-                        currentAdId = adId
-                        val dur = if (durationSeconds in 5..150) durationSeconds else (30 + bufferSec)
+                        currentAdId = result.adId
+                        val dur = if (result.durationSeconds in 1..150) result.durationSeconds else (30 + bufferSec)
                         _adBreakDuration.value = dur
                         _adBreakRemaining.value = dur
                         startCountdown(dur)
+                    } else if (result.durationSeconds in 1..150 &&
+                        kotlin.math.abs(result.durationSeconds - _adBreakRemaining.value) >= 3
+                    ) {
+                        // Resync countdown if playlist remaining time drifted from local ticker
+                        _adBreakRemaining.value = result.durationSeconds
+                        _adBreakDuration.value = maxOf(_adBreakDuration.value, result.durationSeconds)
+                        startCountdown(result.durationSeconds)
                     }
                     return@launch
                 }
@@ -535,50 +584,38 @@ class PlayerViewModel(
                     return@launch
                 }
 
-                // Begin new ad break
-                _adBreakActive.value = true
-                adBreakStartTime = now
-                currentAdId = adId
-                val dur = if (durationSeconds in 5..150) durationSeconds else (30 + bufferSec)
-                _adBreakDuration.value = dur
-                _adBreakRemaining.value = dur
-
-                // Only apply 360p track swap if user explicitly opted in
-                if (_isAuto360pAds.value && preAdQuality == null) {
-                    preAdQuality = _selectedQuality.value
-                    applyAd360pTrackSelection()
+                if (result.startDelayMs > 300L) {
+                    // Ad just entered playlist at live edge; wait for existing clean buffer to drain
+                    // so we don't mute/overlay while normal stream is still playing on screen.
+                    if (pendingAdStartJob?.isActive == true && pendingAdId == result.adId) {
+                        return@launch
+                    }
+                    pendingAdStartJob?.cancel()
+                    pendingAdId = result.adId
+                    val adjustedDur = (result.durationSeconds - (result.startDelayMs / 1000L).toInt()).coerceAtLeast(1)
+                    pendingAdStartJob = viewModelScope.launch {
+                        delay(result.startDelayMs)
+                        pendingAdId = ""
+                        activateAdBreak(result.adId, adjustedDur)
+                    }
+                } else {
+                    pendingAdStartJob?.cancel()
+                    pendingAdId = ""
+                    activateAdBreak(result.adId, result.durationSeconds)
                 }
-
-                if (_isAutoMuteAds.value) {
-                    previousVolume = exoPlayer.volume
-                    exoPlayer.volume = 0f
-                }
-
-                startCountdown(dur)
             } else {
-                // hasAd is false (ad is no longer at live edge)
+                // hasAd is false (ad is no longer active on client screen)
+                if (pendingAdStartJob?.isActive == true) {
+                    pendingAdStartJob?.cancel()
+                    pendingAdId = ""
+                }
+
                 if (_adBreakActive.value) {
                     consecutiveCleanPlaylists++
-                    val bufferMs = getBufferDurationMs()
-                    val bufferSec = getBufferSeconds()
-
-                    if (cleanStreamStartTime == 0L) {
-                        cleanStreamStartTime = now
-                        // First clean playlist detected:
-                        // Ensure countdown covers buffered ad frames still in ExoPlayer
-                        if (_adBreakRemaining.value <= 0 || _adBreakRemaining.value > bufferSec) {
-                            _adBreakRemaining.value = bufferSec
-                            _adBreakDuration.value = maxOf(_adBreakDuration.value, bufferSec)
-                            startCountdown(bufferSec)
-                        }
-                    }
-
-                    val timeSinceClean = now - cleanStreamStartTime
-
-                    // End ad break when buffer has drained and countdown has finished
-                    // Or safety: clean stream for bufferMs + 3s with at least 2 clean playlists
-                    if ((timeSinceClean >= bufferMs && consecutiveCleanPlaylists >= 2 && _adBreakRemaining.value <= 0) ||
-                        (timeSinceClean >= bufferMs + 3000L && consecutiveCleanPlaylists >= 2)) {
+                    if (result.isBufferDrained) {
+                        // Parser already verified endMs + bufferMs (or trailing clean segments >= bufferMs) passed
+                        endAdBreak()
+                    } else if (_adBreakRemaining.value <= 0 || consecutiveCleanPlaylists >= 2) {
                         endAdBreak()
                     }
                 }
@@ -602,6 +639,9 @@ class PlayerViewModel(
     }
 
     private fun endAdBreak() {
+        pendingAdStartJob?.cancel()
+        pendingAdStartJob = null
+        pendingAdId = ""
         if (_adBreakActive.value) {
             Log.i(TAG, "endAdBreak: ending active ad break (currentAdId=$currentAdId)")
             _adBreakActive.value = false
@@ -636,7 +676,11 @@ class PlayerViewModel(
         endAdBreak()
     }
 
-    fun playChannel(channelName: String, forceReload: Boolean = false) {
+    fun playChannel(
+        channelName: String,
+        initialStreamInfo: LiveStreamItem? = null,
+        forceReload: Boolean = false
+    ) {
         val clean = channelName.trim().lowercase().removePrefix("@")
         if (clean.isEmpty()) return
         Log.i(TAG, "playChannel called for: $clean (forceReload=$forceReload, current=${_currentChannel.value})")
@@ -646,6 +690,9 @@ class PlayerViewModel(
             exoPlayer.volume = 1f
             if (_isMiniPlayer.value) {
                 _expandPlayerEvent.tryEmit(Unit)
+            }
+            if (initialStreamInfo != null) {
+                _streamInfo.value = initialStreamInfo
             }
             if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_IDLE) {
                 exoPlayer.play()
@@ -662,6 +709,9 @@ class PlayerViewModel(
         endAdBreak()
         preAdQuality = null
         _currentChannel.value = clean
+        if (initialStreamInfo != null) {
+            _streamInfo.value = initialStreamInfo
+        }
         _isLoading.value = true
         _errorMessage.value = null
         _isMiniPlayer.value = false
@@ -690,8 +740,8 @@ class PlayerViewModel(
                 val dataSourceFactory = TwitchAdDetectingDataSourceFactory(
                     upstreamFactory = httpFactory,
                     bufferMsProvider = { getBufferDurationMs() }
-                ) { hasAd, adId, dur ->
-                    handleAdDetection(hasAd, adId, dur)
+                ) { result ->
+                    handleAdDetection(result)
                 }
 
                 val playlistUrl = if (!_isLowLatency.value) {
@@ -734,7 +784,9 @@ class PlayerViewModel(
                 exoPlayer.prepare()
                 applyTrackSelection(_selectedQuality.value)
                 exoPlayer.play()
-                _isLoading.value = false
+                if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
+                    _isLoading.value = false
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Error playing stream for $clean", e)
                 _errorMessage.value = e.localizedMessage ?: "Playback error"

@@ -26,6 +26,7 @@ class TwitchGqlParserTest {
                                     "profileImageURL": "https://example.com/avatar1.png",
                                     "stream": {
                                         "id": "99991",
+                                        "createdAt": "2026-11-06T05:04:35Z",
                                         "viewersCount": 1500,
                                         "title": "Playing Games!",
                                         "game": {
@@ -79,7 +80,8 @@ class TwitchGqlParserTest {
                     title = stream?.optString("title") ?: if (isLive) "Live" else "Offline",
                     gameName = stream?.optJSONObject("game")?.optString("name") ?: "",
                     boxArtUrl = stream?.optJSONObject("game")?.optString("boxArtURL") ?: "",
-                    previewImageUrl = stream?.optString("previewImageURL") ?: ""
+                    previewImageUrl = stream?.optString("previewImageURL") ?: "",
+                    createdAt = stream?.optString("createdAt") ?: ""
                 )
             )
         }
@@ -90,6 +92,7 @@ class TwitchGqlParserTest {
         assertEquals(1500, results[0].viewersCount)
         assertEquals("Valorant", results[0].gameName)
         assertEquals("99991", results[0].id)
+        assertEquals("2026-11-06T05:04:35Z", results[0].createdAt)
 
         // Streamer 2 (Offline)
         assertEquals("StreamerTwo", results[1].displayName)
@@ -112,6 +115,7 @@ class TwitchGqlParserTest {
                                 "profileImageURL": "https://example.com/shroud.png",
                                 "stream": {
                                     "id": "88888",
+                                    "createdAt": "2026-11-06T08:15:00Z",
                                     "viewersCount": 12500,
                                     "title": "Ranked grind",
                                     "game": {
@@ -155,7 +159,8 @@ class TwitchGqlParserTest {
                     title = stream?.optString("title") ?: "Live",
                     gameName = game?.optString("name") ?: "",
                     boxArtUrl = game?.optString("boxArtURL") ?: "",
-                    previewImageUrl = stream?.optString("previewImageURL") ?: ""
+                    previewImageUrl = stream?.optString("previewImageURL") ?: "",
+                    createdAt = stream?.optString("createdAt") ?: ""
                 )
             )
         }
@@ -164,6 +169,7 @@ class TwitchGqlParserTest {
         assertEquals("shroud", results[0].displayName)
         assertEquals(12500, results[0].viewersCount)
         assertEquals("Counter-Strike 2", results[0].gameName)
+        assertEquals("2026-11-06T08:15:00Z", results[0].createdAt)
     }
 
     @Test

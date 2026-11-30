@@ -8,7 +8,9 @@ data class AdDetectionResult(
     val isAdActive: Boolean,
     val adId: String,
     val durationSeconds: Int,
-    val hasAdSegment: Boolean = false
+    val hasAdSegment: Boolean = false,
+    val startDelayMs: Long = 0L,
+    val isBufferDrained: Boolean = false
 )
 
 object TwitchAdParser {
@@ -36,10 +38,19 @@ object TwitchAdParser {
         var hasAdSegment = false
         var segmentAdId: String? = null
         var hasPreviewAdTag = false
+        var currentExtInfMs = 2000L
+        var trailingCleanMs = 0L
 
         for (line in lines) {
             val trimmed = line.trim()
-            if (trimmed.startsWith("#EXT-X-DATERANGE:")) {
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("#EXTINF:")) {
+                val durStr = trimmed.removePrefix("#EXTINF:").substringBefore(',').trim()
+                val durSec = durStr.toDoubleOrNull()
+                if (durSec != null && durSec > 0.0) {
+                    currentExtInfMs = (durSec * 1000.0).toLong()
+                }
+            } else if (trimmed.startsWith("#EXT-X-DATERANGE:")) {
                 // Ignore playlist-creation, twitch-session, twitch-stream-source, twitch-trigger
                 if (trimmed.contains("twitch-stitched-ad") ||
                     trimmed.contains("stitched-ad") ||
@@ -49,13 +60,18 @@ object TwitchAdParser {
                 }
             } else if (trimmed.startsWith("#EXT-X-TWITCH-PREVIEW-AD") || trimmed.contains("EXT-X-TWITCH-PREVIEW-AD")) {
                 hasPreviewAdTag = true
-            } else if (!trimmed.startsWith("#") && (trimmed.contains("stitched-ad") || trimmed.contains("twitch-stitched-ad"))) {
-                hasAdSegment = true
-                if (segmentAdId == null) {
-                    val match = Regex("""stitched-ad-([a-zA-Z0-9-]+?)(?:_[0-9]+|\.ts|\?|$)""").find(trimmed)
-                    if (match != null) {
-                        segmentAdId = "stitched-ad-${match.groupValues[1]}"
+            } else if (!trimmed.startsWith("#")) {
+                if (trimmed.contains("stitched-ad") || trimmed.contains("twitch-stitched-ad")) {
+                    hasAdSegment = true
+                    trailingCleanMs = 0L
+                    if (segmentAdId == null) {
+                        val match = Regex("""stitched-ad-([a-zA-Z0-9-]+?)(?:_[0-9]+|\.ts|\?|$)""").find(trimmed)
+                        if (match != null) {
+                            segmentAdId = "stitched-ad-${match.groupValues[1]}"
+                        }
                     }
+                } else if (hasAdSegment) {
+                    trailingCleanMs += currentExtInfMs
                 }
             }
         }
@@ -66,7 +82,9 @@ object TwitchAdParser {
                 isAdActive = false,
                 adId = "",
                 durationSeconds = 0,
-                hasAdSegment = false
+                hasAdSegment = false,
+                startDelayMs = 0L,
+                isBufferDrained = false
             )
         }
 
@@ -94,6 +112,9 @@ object TwitchAdParser {
         val bufferSec = max(1, ceil(bufferMs / 1000.0).toInt())
 
         var isExpired = false
+        var isBufferDrained = false
+        var startDelayMs = 0L
+
         val startDateStr = if (adDateRangeLine != null) {
             Regex("""START-DATE="([^"]+)"""").find(adDateRangeLine)?.groupValues?.get(1)
         } else null
@@ -115,11 +136,19 @@ object TwitchAdParser {
                     startMs + (duration * 1000L)
                 }
 
-                // The ad playback on client screen ends at endMs + bufferMs
+                // The ad playback on client screen starts at startMs + bufferMs and ends at endMs + bufferMs
+                val clientStartMs = startMs + bufferMs
                 val clientEndMs = endMs + bufferMs
-                if (nowMs > clientEndMs && !hasAdSegment) {
-                    // Only mark expired if there are ALSO no ad segments in the playlist sliding window!
+                startDelayMs = (clientStartMs - nowMs).coerceAtLeast(0L)
+
+                if (nowMs > clientEndMs && (!hasAdSegment || trailingCleanMs > 0L)) {
+                    // Mark expired if no ad segments remain OR clean segments are already at the live edge
                     isExpired = true
+                    isBufferDrained = true
+                } else if (hasAdSegment && trailingCleanMs >= bufferMs && nowMs >= endMs) {
+                    // Clean segments at the live edge have already exceeded the player buffer
+                    isExpired = true
+                    isBufferDrained = true
                 } else {
                     val remainingSec = ceil((clientEndMs - nowMs) / 1000.0).toInt()
                     val maxAllowed = duration + bufferSec + 5
@@ -133,7 +162,15 @@ object TwitchAdParser {
             }
         } else {
             // When no explicit date range timestamps exist, account for buffer delay
-            duration += bufferSec
+            if (hasAdSegment && trailingCleanMs >= bufferMs) {
+                isExpired = true
+                isBufferDrained = true
+            } else if (hasAdSegment && trailingCleanMs > 0L) {
+                val remainingDrainSec = ceil((bufferMs - trailingCleanMs) / 1000.0).toInt()
+                duration = max(1, remainingDrainSec)
+            } else {
+                duration += bufferSec
+            }
         }
 
         val isAdActive = !isExpired
@@ -141,7 +178,9 @@ object TwitchAdParser {
             isAdActive = isAdActive,
             adId = adId,
             durationSeconds = duration,
-            hasAdSegment = hasAdSegment
+            hasAdSegment = hasAdSegment,
+            startDelayMs = startDelayMs,
+            isBufferDrained = isBufferDrained
         )
     }
 }

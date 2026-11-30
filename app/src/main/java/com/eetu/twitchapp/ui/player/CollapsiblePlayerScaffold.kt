@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -58,6 +59,7 @@ import com.eetu.twitchapp.ui.chat.ChatViewModel
 import com.eetu.twitchapp.ui.chat.NativeChatView
 import com.eetu.twitchapp.ui.components.FloatingResizableChat
 import com.eetu.twitchapp.ui.theme.*
+import com.eetu.twitchapp.utils.rememberLiveStreamDuration
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -552,11 +554,22 @@ fun CollapsiblePlayerScaffold(
                             val bgAlpha = (1f - p * 1.5f).coerceIn(0f, 1f)
                             drawRect(twitchColors.background.copy(alpha = bgAlpha))
                         }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { /* Intercept all touches so they never pass to background content */ }
+                        )
                 ) {
                     if (isLandscape) {
                         // Landscape / Tablet Split: Video on Left, Optional Chat on Right
                         Row(
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { /* Intercept touches in empty landscape area */ }
+                                )
                         ) {
                             NativeTwitchPlayer(
                                 exoPlayer = playerViewModel.exoPlayer,
@@ -727,7 +740,12 @@ fun CollapsiblePlayerScaffold(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(portraitVideoHeightDp.dp)
-                                    .background(Color.Black),
+                                    .background(Color.Black)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { /* Intercept clicks on letterbox black bars */ }
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Box(
@@ -804,6 +822,11 @@ fun CollapsiblePlayerScaffold(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { /* Intercept clicks on chat background / empty column */ }
+                                    )
                                     .graphicsLayer {
                                         val p = collapseFraction.value
                                         alpha = (1f - p * 2.8f).coerceIn(0f, 1f)
@@ -1004,6 +1027,7 @@ private fun StreamerDetailBar(
 ) {
     val twitchColors = LocalTwitchColors.current
     var isTitleExpanded by remember { mutableStateOf(false) }
+    val streamDuration = rememberLiveStreamDuration(streamInfo?.createdAt, includeSeconds = true)
 
     Surface(
         color = twitchColors.card,
@@ -1059,6 +1083,31 @@ private fun StreamerDetailBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (streamDuration.isNotEmpty()) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Schedule,
+                                        contentDescription = "Duration",
+                                        tint = TwitchTextDim,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(
+                                        text = streamDuration,
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                     if (streamInfo != null && streamInfo.title.isNotEmpty()) {

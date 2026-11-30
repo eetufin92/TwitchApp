@@ -72,6 +72,7 @@ import java.util.concurrent.atomic.AtomicLong
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.eetu.twitchapp.ui.theme.*
+import com.eetu.twitchapp.utils.rememberLiveStreamDuration
 
 @Composable
 fun MultiStreamScreen(
@@ -727,12 +728,13 @@ private fun StreamerSearchRow(
                     )
                 }
             } else if (item.viewersCount > 0) {
+                val duration = rememberLiveStreamDuration(item.createdAt, includeSeconds = false)
                 Surface(
                     color = TwitchRed.copy(alpha = 0.2f),
                     shape = RoundedCornerShape(4.dp)
                 ) {
                     Text(
-                        text = "${item.viewersCount} viewers",
+                        text = if (duration.isNotEmpty()) "${item.viewersCount} • $duration" else "${item.viewersCount} viewers",
                         color = TwitchRed,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -813,6 +815,8 @@ fun StreamTile(
     var cleanStreamStartTime by remember(channel) { mutableStateOf(0L) }
     val coroutineScope = rememberCoroutineScope()
     var adCountdownJob by remember(channel) { mutableStateOf<Job?>(null) }
+    var pendingAdStartJob by remember(channel) { mutableStateOf<Job?>(null) }
+    var pendingAdId by remember(channel) { mutableStateOf("") }
 
     val adBreakActive = if (isExistingStream) existingAdActive else localAdActive
     val adBreakRemaining = if (isExistingStream) existingAdRemaining else localAdRemaining
@@ -822,6 +826,9 @@ fun StreamTile(
     }
 
     fun endLocalAdBreak() {
+        pendingAdStartJob?.cancel()
+        pendingAdStartJob = null
+        pendingAdId = ""
         if (localAdActive) {
             localAdActive = false
             localAdRemaining = 0
@@ -849,57 +856,77 @@ fun StreamTile(
                 remaining--
             }
             if (localAdActive) {
-                localAdRemaining = 0
+                endLocalAdBreak()
             }
         }
     }
 
-    fun handleLocalAdDetection(hasAd: Boolean, adId: String, durationSeconds: Int) {
+    fun activateLocalAdBreak(adId: String, durationSeconds: Int, bufferSec: Int) {
+        if (localAdActive) return
+        if (adId.isNotEmpty() && completedAdIds.contains(adId)) return
+        localAdActive = true
+        currentAdId = adId
+        val dur = if (durationSeconds in 1..150) durationSeconds else (30 + bufferSec)
+        localAdDuration = dur
+        localAdRemaining = dur
+        startLocalCountdown(dur)
+    }
+
+    fun handleLocalAdDetection(result: com.eetu.twitchapp.ui.player.AdDetectionResult) {
         coroutineScope.launch {
-            val now = System.currentTimeMillis()
             val bufferMs = cachedBufferDurationMs.get()
             val bufferSec = maxOf(1, kotlin.math.ceil(bufferMs / 1000.0).toInt())
 
-            if (hasAd) {
+            if (result.isAdActive) {
                 consecutiveCleanPlaylists = 0
                 cleanStreamStartTime = 0L
 
-                if (adId.isNotEmpty() && completedAdIds.contains(adId)) {
+                if (result.adId.isNotEmpty() && completedAdIds.contains(result.adId)) {
                     return@launch
                 }
 
                 if (localAdActive) {
-                    if (adId.isNotEmpty() && adId != currentAdId) {
+                    if (result.adId.isNotEmpty() && result.adId != currentAdId) {
                         completedAdIds.add(currentAdId)
-                        currentAdId = adId
-                        val dur = if (durationSeconds in 5..150) durationSeconds else (30 + bufferSec)
+                        currentAdId = result.adId
+                        val dur = if (result.durationSeconds in 1..150) result.durationSeconds else (30 + bufferSec)
                         localAdDuration = dur
                         localAdRemaining = dur
                         startLocalCountdown(dur)
+                    } else if (result.durationSeconds in 1..150 &&
+                        kotlin.math.abs(result.durationSeconds - localAdRemaining) >= 3
+                    ) {
+                        localAdRemaining = result.durationSeconds
+                        localAdDuration = maxOf(localAdDuration, result.durationSeconds)
+                        startLocalCountdown(result.durationSeconds)
                     }
                 } else {
-                    localAdActive = true
-                    currentAdId = adId
-                    val dur = if (durationSeconds in 5..150) durationSeconds else (30 + bufferSec)
-                    localAdDuration = dur
-                    localAdRemaining = dur
-                    startLocalCountdown(dur)
+                    if (result.startDelayMs > 300L) {
+                        if (pendingAdStartJob?.isActive == true && pendingAdId == result.adId) {
+                            return@launch
+                        }
+                        pendingAdStartJob?.cancel()
+                        pendingAdId = result.adId
+                        val adjustedDur = (result.durationSeconds - (result.startDelayMs / 1000L).toInt()).coerceAtLeast(1)
+                        pendingAdStartJob = coroutineScope.launch {
+                            delay(result.startDelayMs)
+                            pendingAdId = ""
+                            activateLocalAdBreak(result.adId, adjustedDur, bufferSec)
+                        }
+                    } else {
+                        pendingAdStartJob?.cancel()
+                        pendingAdId = ""
+                        activateLocalAdBreak(result.adId, result.durationSeconds, bufferSec)
+                    }
                 }
             } else {
+                if (pendingAdStartJob?.isActive == true) {
+                    pendingAdStartJob?.cancel()
+                    pendingAdId = ""
+                }
                 if (localAdActive) {
                     consecutiveCleanPlaylists++
-                    if (cleanStreamStartTime == 0L) {
-                        cleanStreamStartTime = now
-                        if (localAdRemaining <= 0 || localAdRemaining > bufferSec) {
-                            localAdRemaining = bufferSec
-                            localAdDuration = maxOf(localAdDuration, bufferSec)
-                            startLocalCountdown(bufferSec)
-                        }
-                    }
-
-                    val timeSinceClean = now - cleanStreamStartTime
-                    if ((timeSinceClean >= bufferMs && consecutiveCleanPlaylists >= 2 && localAdRemaining <= 0) ||
-                        (timeSinceClean >= bufferMs + 3000L && consecutiveCleanPlaylists >= 2)) {
+                    if (result.isBufferDrained || localAdRemaining <= 0 || consecutiveCleanPlaylists >= 2) {
                         endLocalAdBreak()
                     }
                 }
@@ -1000,8 +1027,8 @@ fun StreamTile(
                 upstreamFactory = httpFactory,
                 bufferMsProvider = { cachedBufferDurationMs.get() },
                 tag = "MultiStream-$channel"
-            ) { hasAd, adId, dur ->
-                handleLocalAdDetection(hasAd, adId, dur)
+            ) { result ->
+                handleLocalAdDetection(result)
             }
 
             val finalUrl = if (!isLowLatency) {

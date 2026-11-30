@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.window.Dialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -37,6 +38,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -65,6 +68,7 @@ import coil.request.ImageRequest
 import com.eetu.twitchapp.MainActivity
 import com.eetu.twitchapp.data.model.LiveStreamItem
 import com.eetu.twitchapp.ui.theme.*
+import com.eetu.twitchapp.utils.rememberLiveStreamDuration
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -182,6 +186,28 @@ fun NativeTwitchPlayer(
             showControls = false
         }
     }
+
+    var playbackState by remember(exoPlayer) { mutableIntStateOf(exoPlayer.playbackState) }
+    var isPlayerPlaying by remember(exoPlayer) { mutableStateOf(exoPlayer.isPlaying) }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                playbackState = state
+            }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlayerPlaying = playing
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+        }
+    }
+
+    val isBuffering = (playbackState == Player.STATE_BUFFERING && !isPlayerPlaying) ||
+            (playbackState == Player.STATE_IDLE && channelName.isNotEmpty() && exoPlayer.mediaItemCount > 0)
+    val showLoading = (isLoading || isBuffering) && errorMessage == null && !isAudioOnly
 
     // Reset zoom when miniplayer becomes active
     LaunchedEffect(isMiniPlayer) {
@@ -431,17 +457,81 @@ fun NativeTwitchPlayer(
             }
         }
 
-        // Loading Indicator
-        if (isLoading) {
+        // Loading Indicator & Connecting Screen
+        if (showLoading) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(
-                    color = TwitchPurple,
-                    modifier = Modifier.size(48.dp),
-                    strokeWidth = 3.5.dp
-                )
+                if (streamInfo?.previewImageUrl?.isNotEmpty() == true) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(streamInfo.previewImageUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(0.22f)
+                    )
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (streamInfo?.profileImageUrl?.isNotEmpty() == true) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(streamInfo.profileImageUrl)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = streamInfo.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .border(2.dp, TwitchPurple.copy(alpha = 0.5f), CircleShape)
+                            )
+                            CircularProgressIndicator(
+                                color = TwitchPurple,
+                                modifier = Modifier.size(68.dp),
+                                strokeWidth = 3.dp
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                color = TwitchPurple,
+                                modifier = Modifier.size(46.dp),
+                                strokeWidth = 3.5.dp
+                            )
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = streamInfo?.displayName ?: channelName,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isLoading) "Connecting to stream..." else "Buffering...",
+                            color = TwitchTextDim,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
 
@@ -853,6 +943,34 @@ fun NativeTwitchPlayer(
                                     )
                                     Text(
                                         text = formatViewers(streamInfo.viewersCount),
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Stream Duration / Uptime badge
+                        val streamDuration = rememberLiveStreamDuration(streamInfo?.createdAt, includeSeconds = true)
+                        if (streamDuration.isNotEmpty()) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Schedule,
+                                        contentDescription = "Duration",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = streamDuration,
                                         color = Color.White,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
@@ -1533,7 +1651,8 @@ private fun StreamDetailsDialog(
                     )
                 }
 
-                // Stats (Viewers, etc)
+                // Stats (Viewers, Duration / Uptime)
+                val uptimeDuration = rememberLiveStreamDuration(streamInfo.createdAt, includeSeconds = true)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1554,6 +1673,27 @@ private fun StreamDetailsDialog(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+
+                    if (uptimeDuration.isNotEmpty()) {
+                        Surface(
+                            color = TwitchDark,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text("UPTIME", color = TwitchTextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = uptimeDuration,
+                                    color = TwitchTeal,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

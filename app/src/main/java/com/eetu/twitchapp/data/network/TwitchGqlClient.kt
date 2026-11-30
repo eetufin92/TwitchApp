@@ -122,6 +122,7 @@ class TwitchGqlClient(
                     edges {
                         node {
                             id
+                            createdAt
                             broadcaster {
                                 id
                                 login
@@ -164,6 +165,7 @@ class TwitchGqlClient(
                                     profileImageURL(width: 70)
                                     stream {
                                         id
+                                        createdAt
                                         viewersCount
                                         title
                                         game {
@@ -218,7 +220,8 @@ class TwitchGqlClient(
                             title = stream?.optString("title") ?: if (isLive) "Live" else "Offline",
                             gameName = stream?.optJSONObject("game")?.optString("name") ?: "",
                             boxArtUrl = stream?.optJSONObject("game")?.optString("boxArtURL") ?: "",
-                            previewImageUrl = stream?.optString("previewImageURL") ?: ""
+                            previewImageUrl = stream?.optString("previewImageURL") ?: "",
+                            createdAt = stream?.optString("createdAt") ?: ""
                         )
                     )
                 }
@@ -251,6 +254,7 @@ class TwitchGqlClient(
                                 profileImageURL(width: 70)
                                 stream {
                                     id
+                                    createdAt
                                     viewersCount
                                     title
                                     game {
@@ -308,7 +312,8 @@ class TwitchGqlClient(
                             title = stream?.optString("title") ?: "Live",
                             gameName = game?.optString("name") ?: "",
                             boxArtUrl = game?.optString("boxArtURL") ?: "",
-                            previewImageUrl = stream?.optString("previewImageURL") ?: ""
+                            previewImageUrl = stream?.optString("previewImageURL") ?: "",
+                            createdAt = stream?.optString("createdAt") ?: ""
                         )
                     )
                 }
@@ -390,6 +395,7 @@ class TwitchGqlClient(
                     profileImageURL(width: 150)
                     stream {
                         id
+                        createdAt
                         viewersCount
                         title
                         game {
@@ -427,7 +433,8 @@ class TwitchGqlClient(
                     title = stream?.optString("title") ?: "Offline",
                     gameName = stream?.optJSONObject("game")?.optString("name") ?: "",
                     boxArtUrl = stream?.optJSONObject("game")?.optString("boxArtURL") ?: "",
-                    previewImageUrl = stream?.optString("previewImageURL") ?: ""
+                    previewImageUrl = stream?.optString("previewImageURL") ?: "",
+                    createdAt = stream?.optString("createdAt") ?: ""
                 )
             }
         } catch (e: Exception) {
@@ -470,7 +477,8 @@ class TwitchGqlClient(
                             title = node.optString("title"),
                             gameName = game?.optString("name") ?: "",
                             boxArtUrl = game?.optString("boxArtURL") ?: "",
-                            previewImageUrl = node.optString("previewImageURL")
+                            previewImageUrl = node.optString("previewImageURL"),
+                            createdAt = node.optString("createdAt")
                         )
                     )
                 }

@@ -63,6 +63,7 @@ import com.eetu.twitchapp.data.network.TwitchGqlClient
 import com.eetu.twitchapp.ui.auth.TwitchLoginDialog
 import com.eetu.twitchapp.ui.multistream.AddStreamerDialog
 import com.eetu.twitchapp.ui.theme.*
+import com.eetu.twitchapp.utils.rememberLiveStreamDuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -77,7 +78,7 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     activePlayingChannel: String = "",
     activePlayingDisplayName: String = "",
-    onChannelSelected: (String) -> Unit,
+    onChannelSelected: (channel: String, item: LiveStreamItem?) -> Unit,
     onStartMultiStream: (List<String>) -> Unit = {},
     onOpenMultiStream: () -> Unit = {},
     onOpenSettings: () -> Unit,
@@ -158,11 +159,11 @@ fun HomeScreen(
         }
     }
 
-    val handleChannelSelected: (String) -> Unit = { login ->
+    val handleChannelSelected: (String, LiveStreamItem?) -> Unit = { login, item ->
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         isSearchActive = false
-        onChannelSelected(login)
+        onChannelSelected(login, item)
     }
 
     LaunchedEffect(currentUser) {
@@ -659,7 +660,7 @@ fun HomeScreen(
                                 CompactStreamCard(
                                     stream = item,
                                     thumbnailWidthDp = thumbnailSizeDp,
-                                    onClick = { handleChannelSelected(item.login) },
+                                    onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedStreamForMenu = item
@@ -668,7 +669,7 @@ fun HomeScreen(
                             } else {
                                 LiveStreamCard(
                                     stream = item,
-                                    onClick = { handleChannelSelected(item.login) },
+                                    onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedStreamForMenu = item
@@ -812,7 +813,7 @@ fun HomeScreen(
                                 CompactStreamCard(
                                     stream = item,
                                     thumbnailWidthDp = thumbnailSizeDp,
-                                    onClick = { handleChannelSelected(item.login) },
+                                    onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedStreamForMenu = item
@@ -821,7 +822,7 @@ fun HomeScreen(
                             } else {
                                 LiveStreamCard(
                                     stream = item,
-                                    onClick = { handleChannelSelected(item.login) },
+                                    onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedStreamForMenu = item
@@ -908,7 +909,7 @@ fun HomeScreen(
                                         items(followedStreams, key = { "top_followed_${it.id}_${it.login}" }) { item ->
                                             FollowedChannelCard(
                                                 stream = item,
-                                                onClick = { handleChannelSelected(item.login) },
+                                                onClick = { handleChannelSelected(item.login, item) },
                                                 onLongClick = {
                                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     selectedStreamForMenu = item
@@ -936,7 +937,7 @@ fun HomeScreen(
                                 CompactStreamCard(
                                     stream = item,
                                     thumbnailWidthDp = thumbnailSizeDp,
-                                    onClick = { handleChannelSelected(item.login) },
+                                    onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedStreamForMenu = item
@@ -945,7 +946,7 @@ fun HomeScreen(
                             } else {
                                 LiveStreamCard(
                                     stream = item,
-                                    onClick = { handleChannelSelected(item.login) },
+                                    onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedStreamForMenu = item
@@ -1186,7 +1187,7 @@ fun HomeScreen(
                     onClick = {
                         val login = item.login
                         selectedStreamForMenu = null
-                        handleChannelSelected(login)
+                        handleChannelSelected(login, item)
                     },
                     color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth()
@@ -1293,6 +1294,25 @@ fun FollowedChannelCard(
                         )
                     }
                 }
+
+                val streamDuration = rememberLiveStreamDuration(stream.createdAt, includeSeconds = true)
+                if (streamDuration.isNotEmpty()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .padding(6.dp)
+                            .align(Alignment.TopEnd)
+                    ) {
+                        Text(
+                            text = streamDuration,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             Row(
@@ -1348,6 +1368,7 @@ fun LiveStreamCard(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
+    val streamDuration = rememberLiveStreamDuration(stream.createdAt, includeSeconds = true)
     val shape = RoundedCornerShape(10.dp)
     Card(
         colors = CardDefaults.cardColors(containerColor = TwitchDarkCard),
@@ -1428,6 +1449,36 @@ fun LiveStreamCard(
                         }
                     }
                 }
+
+                // Stream Duration Tag (Top Right)
+                if (streamDuration.isNotEmpty()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .align(Alignment.TopEnd)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Schedule,
+                                contentDescription = "Duration",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = streamDuration,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
 
             // Streamer Info Bar below preview
@@ -1471,7 +1522,7 @@ fun LiveStreamCard(
                     )
                     if (stream.gameName.isNotEmpty()) {
                         Text(
-                            text = stream.gameName,
+                            text = if (streamDuration.isNotEmpty()) "${stream.gameName} • $streamDuration" else stream.gameName,
                             color = TwitchTeal,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -1492,6 +1543,7 @@ fun CompactStreamCard(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
+    val streamDuration = rememberLiveStreamDuration(stream.createdAt, includeSeconds = true)
     val shape = RoundedCornerShape(10.dp)
     Card(
         colors = CardDefaults.cardColors(containerColor = TwitchDarkCard),
@@ -1574,6 +1626,25 @@ fun CompactStreamCard(
                         }
                     }
                 }
+
+                // Stream Duration Tag
+                if (streamDuration.isNotEmpty()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(3.dp),
+                        modifier = Modifier
+                            .padding(4.dp)
+                            .align(Alignment.TopEnd)
+                    ) {
+                        Text(
+                            text = streamDuration,
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
 
             // Right: Stream Info
@@ -1621,7 +1692,7 @@ fun CompactStreamCard(
 
                 if (stream.gameName.isNotEmpty()) {
                     Text(
-                        text = stream.gameName,
+                        text = if (streamDuration.isNotEmpty()) "${stream.gameName} • $streamDuration" else stream.gameName,
                         color = TwitchTeal,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,

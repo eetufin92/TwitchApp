@@ -239,6 +239,49 @@ class SettingsAndBufferTest {
     }
 
     @Test
+    fun testTwitchAdParserStartDelayWhileRegularStreamInBuffer() {
+        val now = 100_000L
+        // Ad just started on server at `now`, but client has 4.5s of regular stream buffered ahead
+        val startDateStr = java.time.Instant.ofEpochMilli(now).toString()
+        val justStartedAdPlaylist = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-DATERANGE:ID="stitched-ad-start",CLASS="twitch-stitched-ad",START-DATE="$startDateStr",DURATION=30.0
+            #EXTINF:2.000,live
+            https://video-edge-test.ts/normal-segment-1.ts
+            #EXTINF:2.000,live
+            https://video-edge-test.ts/stitched-ad-start_0.ts
+        """.trimIndent()
+
+        val result = com.eetu.twitchapp.ui.player.TwitchAdParser.parse(justStartedAdPlaylist, bufferMs = 4500L, nowMs = now)
+        assertEquals(true, result.isAdActive)
+        assertEquals(4500L, result.startDelayMs)
+    }
+
+    @Test
+    fun testTwitchAdParserExpiredWhenOldAdSegmentsRemainInSlidingWindow() {
+        val now = 100_000L
+        // 30s ad started 36s ago, buffer is 4.5s -> clientEndMs was 1.5s ago.
+        // Old ad segment is still at the top of the sliding window, followed by clean segments at the live edge.
+        val startDateStr = java.time.Instant.ofEpochMilli(now - 36_000L).toString()
+        val slidingWindowPlaylist = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-DATERANGE:ID="stitched-ad-987654",CLASS="twitch-stitched-ad",START-DATE="$startDateStr",DURATION=30.0
+            #EXTINF:2.000,live
+            https://video-edge-test.ts/stitched-ad-987654_14.ts
+            #EXTINF:2.000,live
+            https://video-edge-test.ts/normal-segment-1.ts
+            #EXTINF:2.000,live
+            https://video-edge-test.ts/normal-segment-2.ts
+        """.trimIndent()
+
+        val result = com.eetu.twitchapp.ui.player.TwitchAdParser.parse(slidingWindowPlaylist, bufferMs = 4500L, nowMs = now)
+        assertEquals(false, result.isAdActive)
+        assertEquals(true, result.isBufferDrained)
+    }
+
+    @Test
     fun testMultiStreamEffectiveVolume_AutoMuteEnabled() {
         val volume = 0.8f
         val isMuted = false

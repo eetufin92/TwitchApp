@@ -14,7 +14,7 @@ class TwitchAdDetectingDataSourceFactory(
     private val upstreamFactory: DataSource.Factory,
     private val bufferMsProvider: () -> Long = { 4500L },
     private val tag: String = "TwitchAdDetecting",
-    private val onAdDetected: (Boolean, String, Int) -> Unit
+    private val onAdDetected: (AdDetectionResult) -> Unit
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource {
         return TwitchAdDetectingDataSource(upstreamFactory.createDataSource(), bufferMsProvider, tag, onAdDetected)
@@ -29,7 +29,7 @@ class TwitchAdDetectingDataSource(
     private val upstream: DataSource,
     private val bufferMsProvider: () -> Long = { 4500L },
     private val tag: String = "TwitchAdDetecting",
-    private val onAdDetected: (Boolean, String, Int) -> Unit
+    private val onAdDetected: (AdDetectionResult) -> Unit
 ) : DataSource {
     private var isPlaylist = false
     private val playlistBuffer = ByteArrayOutputStream()
@@ -65,8 +65,8 @@ class TwitchAdDetectingDataSource(
                 val content = playlistBuffer.toString("UTF-8")
                 val bufferMs = bufferMsProvider()
                 val result = TwitchAdParser.parse(content, bufferMs)
-                Log.i(tag, "Ad detection: isAdActive=${result.isAdActive}, adId=${result.adId}, dur=${result.durationSeconds}, hasAdSeg=${result.hasAdSegment}, bufferMs=$bufferMs")
-                onAdDetected(result.isAdActive, result.adId, result.durationSeconds)
+                Log.i(tag, "Ad detection: isAdActive=${result.isAdActive}, adId=${result.adId}, dur=${result.durationSeconds}, startDelayMs=${result.startDelayMs}, drained=${result.isBufferDrained}, hasAdSeg=${result.hasAdSegment}, bufferMs=$bufferMs")
+                onAdDetected(result)
             } catch (e: Exception) {
                 Log.e(tag, "Error parsing playlist for ads", e)
             }
