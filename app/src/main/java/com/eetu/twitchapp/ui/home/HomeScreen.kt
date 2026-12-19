@@ -63,6 +63,7 @@ import com.eetu.twitchapp.data.network.TwitchGqlClient
 import com.eetu.twitchapp.ui.auth.TwitchLoginDialog
 import com.eetu.twitchapp.ui.multistream.AddStreamerDialog
 import com.eetu.twitchapp.ui.theme.*
+import com.eetu.twitchapp.utils.ThumbnailRefreshHelper
 import com.eetu.twitchapp.utils.rememberLiveStreamDuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -96,6 +97,7 @@ fun HomeScreen(
 
     var streams by remember { mutableStateOf<List<LiveStreamItem>>(emptyList()) }
     var followedStreams by remember { mutableStateOf<List<LiveStreamItem>>(emptyList()) }
+    var thumbnailVersions by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var isLoading by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -119,25 +121,40 @@ fun HomeScreen(
         onDispose { }
     }
 
-    fun loadStreams(query: String = "") {
+    fun loadStreams(query: String = "", refreshThumbnails: Boolean = false) {
         isLoading = true
         coroutineScope.launch {
             try {
-                if (query.isEmpty()) {
+                val thumbnailUrlsToCheck = if (query.isEmpty()) {
                     val topDeferred = async { gqlClient.getTopStreams(24) }
                     val token = authManager.getAuthToken()
                     val followedDeferred = if (!token.isNullOrEmpty()) {
                         async { gqlClient.getFollowedLiveStreams(token) }
                     } else null
 
-                    streams = topDeferred.await()
-                    if (followedDeferred != null) {
-                        followedStreams = followedDeferred.await()
-                    } else {
-                        followedStreams = emptyList()
-                    }
+                    val topResults = topDeferred.await()
+                    val followedResults = followedDeferred?.await() ?: emptyList()
+                    streams = topResults
+                    followedStreams = followedResults
+                    (topResults + followedResults).map { it.previewImageUrl }
                 } else {
-                    streams = gqlClient.searchChannels(query, 20)
+                    val searchResults = gqlClient.searchChannels(query, 20)
+                    streams = searchResults
+                    searchResults.map { it.previewImageUrl }
+                }
+
+                if (refreshThumbnails) {
+                    val changedUrls = ThumbnailRefreshHelper.refreshChangedThumbnails(
+                        context = context,
+                        urls = thumbnailUrlsToCheck
+                    )
+                    if (changedUrls.isNotEmpty()) {
+                        thumbnailVersions = thumbnailVersions.toMutableMap().apply {
+                            changedUrls.forEach { url ->
+                                this[url] = (this[url] ?: 0) + 1
+                            }
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 // Keep existing
@@ -474,7 +491,7 @@ fun HomeScreen(
                                     leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White) },
                                     onClick = {
                                         showMenu = false
-                                        loadStreams(searchQuery)
+                                        loadStreams(searchQuery, refreshThumbnails = true)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -602,7 +619,7 @@ fun HomeScreen(
         val pullRefreshState = rememberPullToRefreshState()
         PullToRefreshBox(
             isRefreshing = isLoading && (streams.isNotEmpty() || followedStreams.isNotEmpty()),
-            onRefresh = { loadStreams(searchQuery) },
+            onRefresh = { loadStreams(searchQuery, refreshThumbnails = true) },
             state = pullRefreshState,
             modifier = Modifier
                 .fillMaxSize()
@@ -656,10 +673,12 @@ fun HomeScreen(
                             )
                         }
                         items(streams, key = { it.id + it.login }) { item ->
+                            val thumbVersion = thumbnailVersions[item.previewImageUrl] ?: 0
                             if (isCompactFeed) {
                                 CompactStreamCard(
                                     stream = item,
                                     thumbnailWidthDp = thumbnailSizeDp,
+                                    thumbnailVersion = thumbVersion,
                                     onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -669,6 +688,7 @@ fun HomeScreen(
                             } else {
                                 LiveStreamCard(
                                     stream = item,
+                                    thumbnailVersion = thumbVersion,
                                     onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -809,10 +829,12 @@ fun HomeScreen(
                         }
 
                         items(followedStreams, key = { "followed_${it.id}_${it.login}" }) { item ->
+                            val thumbVersion = thumbnailVersions[item.previewImageUrl] ?: 0
                             if (isCompactFeed) {
                                 CompactStreamCard(
                                     stream = item,
                                     thumbnailWidthDp = thumbnailSizeDp,
+                                    thumbnailVersion = thumbVersion,
                                     onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -822,6 +844,7 @@ fun HomeScreen(
                             } else {
                                 LiveStreamCard(
                                     stream = item,
+                                    thumbnailVersion = thumbVersion,
                                     onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -909,6 +932,7 @@ fun HomeScreen(
                                         items(followedStreams, key = { "top_followed_${it.id}_${it.login}" }) { item ->
                                             FollowedChannelCard(
                                                 stream = item,
+                                                thumbnailVersion = thumbnailVersions[item.previewImageUrl] ?: 0,
                                                 onClick = { handleChannelSelected(item.login, item) },
                                                 onLongClick = {
                                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -933,10 +957,12 @@ fun HomeScreen(
                         }
 
                         items(streams, key = { it.id + it.login }) { item ->
+                            val thumbVersion = thumbnailVersions[item.previewImageUrl] ?: 0
                             if (isCompactFeed) {
                                 CompactStreamCard(
                                     stream = item,
                                     thumbnailWidthDp = thumbnailSizeDp,
+                                    thumbnailVersion = thumbVersion,
                                     onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -946,6 +972,7 @@ fun HomeScreen(
                             } else {
                                 LiveStreamCard(
                                     stream = item,
+                                    thumbnailVersion = thumbVersion,
                                     onClick = { handleChannelSelected(item.login, item) },
                                     onLongClick = {
                                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1230,10 +1257,28 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun rememberStreamThumbnailRequest(url: String, version: Int): ImageRequest {
+    val context = LocalContext.current
+    return remember(url, version) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .apply {
+                if (version > 0) {
+                    setParameter("thumbnail_version", version, memoryCacheKey = null)
+                    placeholderMemoryCacheKey(url)
+                }
+            }
+            .crossfade(true)
+            .build()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FollowedChannelCard(
     stream: LiveStreamItem,
+    thumbnailVersion: Int = 0,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
@@ -1258,10 +1303,7 @@ fun FollowedChannelCard(
             ) {
                 if (stream.previewImageUrl.isNotEmpty()) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(stream.previewImageUrl)
-                            .crossfade(true)
-                            .build(),
+                        model = rememberStreamThumbnailRequest(stream.previewImageUrl, thumbnailVersion),
                         contentDescription = stream.displayName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1365,6 +1407,7 @@ fun FollowedChannelCard(
 @Composable
 fun LiveStreamCard(
     stream: LiveStreamItem,
+    thumbnailVersion: Int = 0,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
@@ -1391,10 +1434,7 @@ fun LiveStreamCard(
             ) {
                 if (stream.previewImageUrl.isNotEmpty()) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(stream.previewImageUrl)
-                            .crossfade(true)
-                            .build(),
+                        model = rememberStreamThumbnailRequest(stream.previewImageUrl, thumbnailVersion),
                         contentDescription = "Stream preview",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1540,6 +1580,7 @@ fun LiveStreamCard(
 fun CompactStreamCard(
     stream: LiveStreamItem,
     thumbnailWidthDp: Int = 125,
+    thumbnailVersion: Int = 0,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null
 ) {
@@ -1573,10 +1614,7 @@ fun CompactStreamCard(
             ) {
                 if (stream.previewImageUrl.isNotEmpty()) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(stream.previewImageUrl)
-                            .crossfade(true)
-                            .build(),
+                        model = rememberStreamThumbnailRequest(stream.previewImageUrl, thumbnailVersion),
                         contentDescription = "Stream preview",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
